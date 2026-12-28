@@ -1,0 +1,163 @@
+name: Build Hiver5Gramm (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - hiver5gramm-lowram
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 350
+
+    env:
+      API_ID: ${{ secrets.TDESKTOP_API_ID }}
+      API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+
+    steps:
+      - name: Free disk space and select largest drive
+        shell: pwsh
+        run: |
+          $removeDirs = @(
+            "C:\Android",
+            "C:\ghcup",
+            "C:\Strawberry",
+            "C:\SeleniumWebDrivers",
+            "C:\rtools43",
+            "C:\rtools44"
+          )
+          foreach ($dir in $removeDirs) {
+            if (Test-Path $dir) {
+              Write-Host "Removing $dir..."
+              Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          $drives = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Name -in @('C', 'D') }
+          $drives | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize
+          $best = $drives | Sort-Object Free -Descending | Select-Object -First 1
+          $buildPath = "$($best.Name):\TBuild"
+          Write-Host "Selected BUILD_PATH=$buildPath"
+          "BUILD_PATH=$buildPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Checkout Hiver5Gramm fork
+        uses: actions/checkout@v4
+        with:
+          path: tdesktop
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Setup Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Prepare build directories
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:BUILD_PATH\ThirdParty" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$env:BUILD_PATH\Libraries" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$env:BUILD_PATH\cache_keys" | Out-Null
+          Move-Item -Path "$env:GITHUB_WORKSPACE\tdesktop" -Destination "$env:BUILD_PATH\tdesktop"
+
+      - name: Apply Windows PDB /FS fix
+        shell: pwsh
+        run: |
+          @'
+          import os
+          from pathlib import Path
+          bp = Path(os.environ["BUILD_PATH"])
+          opts = bp / "tdesktop" / "cmake" / "options_win.cmake"
+          if opts.exists():
+              t = opts.read_text(encoding="utf-8")
+              if "/FS" not in t and "/MP" in t:
+                  t = t.replace("/MP", "/MP\n        /FS", 1)
+                  opts.write_text(t, encoding="utf-8")
+                  print("Patched /FS into options_win.cmake")
+          vars_f = bp / "tdesktop" / "cmake" / "variables.cmake"
+          if vars_f.exists():
+              t = vars_f.read_text(encoding="utf-8")
+              old = "$<$<CONFIG:Debug>:ProgramDatabase>$<$<NOT:$<CONFIG:Debug>>:Embedded>"
+              new = "$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>$<$<CONFIG:Release,MinSizeRel>:Embedded>"
+              if old in t:
+                  t = t.replace(old, new)
+                  vars_f.write_text(t, encoding="utf-8")
+                  print("Patched debug info format in variables.cmake")
+          '@ | python -
+
+      - name: Restore cached dependencies
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.BUILD_PATH }}\ThirdParty
+            ${{ env.BUILD_PATH }}\Libraries
+            ${{ env.BUILD_PATH }}\cache_keys
+          key: hiver5gramm-win64-libs-${{ hashFiles('**/Telegram/build/prepare/**') }}-${{ github.run_id }}
+          restore-keys: |
+            hiver5gramm-win64-libs-${{ hashFiles('**/Telegram/build/prepare/**') }}-
+            hiver5gramm-win64-libs-
+
+      - name: Prepare dependencies (win.bat)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_DIR=%%i"
+          if "%VS_DIR%"=="" exit /b 1
+          echo Using VS: %VS_DIR%
+          call "%VS_DIR%\VC\Auxiliary\Build\vcvars64.bat"
+          cd /d %BUILD_PATH%
+          tdesktop\Telegram\build\prepare\win.bat
+
+      - name: Save dependencies cache (resumable)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.BUILD_PATH }}\ThirdParty
+            ${{ env.BUILD_PATH }}\Libraries
+            ${{ env.BUILD_PATH }}\cache_keys
+          key: hiver5gramm-win64-libs-${{ hashFiles('**/Telegram/build/prepare/**') }}-${{ github.run_id }}
+
+      - name: Configure CMake (Release x64)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_DIR=%%i"
+          call "%VS_DIR%\VC\Auxiliary\Build\vcvars64.bat"
+          set "USE_ID=%API_ID%"
+          set "USE_HASH=%API_HASH%"
+          if "%USE_ID%"=="" set "USE_ID=2040"
+          if "%USE_HASH%"=="" set "USE_HASH=b18441a1ff607e10a989891a5462e627"
+          cd /d %BUILD_PATH%\tdesktop\Telegram
+          configure.bat x64 -D TDESKTOP_API_ID=%USE_ID% -D TDESKTOP_API_HASH=%USE_HASH%
+
+      - name: Build Hiver5Gramm (Release x64)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_DIR=%%i"
+          call "%VS_DIR%\VC\Auxiliary\Build\vcvars64.bat"
+          cmake --build %BUILD_PATH%\tdesktop\out --config Release --target Telegram
+
+      - name: Package portable archive
+        shell: pwsh
+        run: |
+          $stage = "$env:BUILD_PATH\package"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $outDir = "$env:BUILD_PATH\tdesktop\out\Release"
+          if (Test-Path "$outDir\Hiver5Gramm.exe") {
+            Copy-Item "$outDir\Hiver5Gramm.exe" -Destination $stage -Force
+          } else {
+            Copy-Item "$outDir\*.exe" -Destination $stage -Force
+          }
+          if (Test-Path "$outDir\modules") {
+            Copy-Item "$outDir\modules" -Destination $stage -Recurse -Force
+          }
+          Compress-Archive -Path "$stage\*" -DestinationPath "$env:GITHUB_WORKSPACE\Hiver5Gramm-win64-portable.zip" -Force
+          Get-Item "$env:GITHUB_WORKSPACE\Hiver5Gramm-win64-portable.zip" | Select-Object Name, @{N='MB';E={[math]::Round($_.Length/1MB,2)}}
+
+      - name: Upload Hiver5Gramm-win64-portable.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hiver5Gramm-win64-portable
+          path: Hiver5Gramm-win64-portable.zip
+          retention-days: 30
