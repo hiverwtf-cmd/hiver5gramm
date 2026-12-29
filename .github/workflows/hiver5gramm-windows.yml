@@ -36,7 +36,8 @@ jobs:
           }
           $drives = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Name -in @('C', 'D') }
           $drives | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize
-          $best = $drives | Sort-Object Free -Descending | Select-Object -First 1
+          $dDrive = $drives | Where-Object { $_.Name -eq 'D' } | Select-Object -First 1
+          $best = if ($dDrive) { $dDrive } else { $drives | Sort-Object Free -Descending | Select-Object -First 1 }
           $buildPath = "$($best.Name):\TBuild"
           Write-Host "Selected BUILD_PATH=$buildPath"
           "BUILD_PATH=$buildPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -99,6 +100,31 @@ jobs:
             hiver5gramm-win64-libs-${{ hashFiles('**/Telegram/build/prepare/**') }}-
             hiver5gramm-win64-libs-
 
+      - name: Fix cached wallet-engine serde pin & check cache state
+        shell: pwsh
+        run: |
+          $rustKey = Join-Path $env:BUILD_PATH "Libraries\win64\cache_keys\tdesktop_rust"
+          if (Test-Path $rustKey) {
+            "CACHE_HAD_ALL_39=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Cache already contains completed tdesktop_rust (39/39)."
+          } else {
+            "CACHE_HAD_ALL_39=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "tdesktop_rust not yet cached; will build and save cache."
+          }
+
+          $walletCargo = Join-Path $env:BUILD_PATH "Libraries\win64\wallet-engine\Cargo.toml"
+          if (Test-Path $walletCargo) {
+            python -c "import os; from pathlib import Path; p=Path(os.environ['BUILD_PATH'])/'Libraries'/'win64'/'wallet-engine'/'Cargo.toml'; q=chr(34); t=p.read_text('utf-8'); old=q+'=1.0.229'+q; new=q+'=1.0.230'+q; (p.write_text(t.replace(old, new), 'utf-8'), print('Patched serde', old, '->', new, 'in', p)) if old in t else print('No yanked serde pin found in', p)"
+          } else {
+            Write-Host "wallet-engine/Cargo.toml not present in cache yet."
+          }
+
+          $partialRust = Join-Path $env:BUILD_PATH "Libraries\win64\tdesktop_rust"
+          if ((Test-Path $partialRust) -and (-not (Test-Path $rustKey))) {
+            Write-Host "Removing partial uncached tdesktop_rust directory..."
+            Remove-Item -Path $partialRust -Recurse -Force
+          }
+
       - name: Prepare dependencies (win.bat)
         shell: cmd
         run: |
@@ -107,10 +133,10 @@ jobs:
           echo Using VS: %VS_DIR%
           call "%VS_DIR%\VC\Auxiliary\Build\vcvars64.bat"
           cd /d %BUILD_PATH%
-          tdesktop\Telegram\build\prepare\win.bat
+          tdesktop\Telegram\build\prepare\win.bat silent
 
       - name: Save dependencies cache (resumable)
-        if: always()
+        if: always() && env.CACHE_HAD_ALL_39 != 'true'
         uses: actions/cache/save@v4
         with:
           path: |

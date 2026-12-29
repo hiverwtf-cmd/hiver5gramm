@@ -38,6 +38,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ui/ayu_logo.h"
 #include "main/main_domain.h"
 
+#include <QtGui/QPainterPath>
+
 
 namespace Intro {
 namespace details {

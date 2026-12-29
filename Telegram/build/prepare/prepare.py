@@ -2083,6 +2083,7 @@ win:
     echo pub use ::tmath_c;>> src\\lib.rs
     echo pub use ::tmarkdown_c;>> src\\lib.rs
     cargo add --path ..\\tlottie --features c-api
+    python -c "from pathlib import Path; p=Path('../wallet-engine/Cargo.toml'); q=chr(34); p.write_text(p.read_text('utf-8').replace(q+'=1.0.229'+q, q+'=1.0.230'+q), 'utf-8')"
     cargo add --path ..\\wallet-engine
     cargo add --path ..\\tinyasr --features c-api
     cargo add --path ..\\tinylid --features c-api
@@ -2124,6 +2125,7 @@ mac:
     cd tdesktop_rust
     printf 'pub use ::tlottie;\\npub use ::wallet_engine;\\npub use ::tinyasr;\\npub use ::tinylid;\\npub use ::tmath_c;\\npub use ::tmarkdown_c;\\n' > src/lib.rs
     cargo add --path ../tlottie --features c-api
+    python3 -c "from pathlib import Path; p=Path('../wallet-engine/Cargo.toml'); q=chr(34); p.write_text(p.read_text('utf-8').replace(q+'=1.0.229'+q, q+'=1.0.230'+q), 'utf-8')"
     cargo add --path ../wallet-engine
     cargo add --path ../tinyasr --features c-api
     cargo add --path ../tinylid --features c-api
